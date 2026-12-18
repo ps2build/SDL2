@@ -1,48 +1,51 @@
-name: 'Build (All)'
+name: Build
 
-on: [push, pull_request]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+on:
+  push:
+  pull_request:
 
 jobs:
-  controller:
-    name: 'Create test plan'
-    runs-on: 'ubuntu-latest'
-    outputs:
-      platforms-level1: ${{ steps.plan.outputs.platforms-level1 }}
-      platforms-others: ${{ steps.plan.outputs.platforms-others }}
+  build:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-python@main
-        with:
-          python-version: 3.x
-      - uses: actions/checkout@main
-        with:
-          sparse-checkout: '.github/workflows/create-test-plan.py'
-      - name: 'Create plan'
-        id: plan
-        run: |
-          # Adding [sdl-ci-filter GLOB] to the commit message will limit the jobs
-          # e.g. [sdl-ci-filter msvc-*]
-          EOF=$(openssl rand -hex 32)
-          cat >/tmp/commit_message.txt <<$EOF
-          ${{ github.event.head_commit.message }}
-          $EOF
+      - uses: actions/checkout@v4
 
-          python .github/workflows/create-test-plan.py \
-            --github-variable-prefix platforms \
-            --github-ci \
-            --verbose \
-            ${{ (github.repository_owner != 'libsdl-org' && '--no-artifact') || '' }} \
-            --commit-message-file /tmp/commit_message.txt
-  level1:
-    needs: [controller]
-    uses: './.github/workflows/generic.yml'
-    with:
-      platforms: ${{ needs.controller.outputs.platforms-level1 }}
-  level2:
-    needs: [controller, level1]
-    uses: './.github/workflows/generic.yml'
-    with:
-      platforms: ${{ needs.controller.outputs.platforms-others }}
+      # sdk-core and sdk-world give the PS2 libraries that the SDL2 back ends use.
+      - uses: ps2build/setup-sdk@aa8619b0ee7f611b5497cba7aab1c054ad0f738b
+        with:
+          ps2dev: /opt/ps2dev
+          components: toolchain,llvm-toolchain,tools,cmake,ninja,sdk-core,sdk-world
+
+      - name: Fetch ps2_drivers package
+        env:
+          PS2_DRIVERS_TAG: v1.8.0-ps2build.1
+        run: |
+          base="https://github.com/ps2build/ps2_drivers/releases/download/$PS2_DRIVERS_TAG"
+          for pair in packages:gcc packages-llvm:llvm; do
+            set="${pair%%:*}"
+            toolchain="${pair##*:}"
+            archive="$RUNNER_TEMP/ps2_drivers-$toolchain.zip"
+            curl -fsSL "$base/ps2_drivers-$PS2_DRIVERS_TAG-$toolchain.zip" -o "$archive"
+            dest="/opt/ps2dev/$set/world/ps2_drivers"
+            mkdir -p "$dest"
+            unzip -o -q "$archive" -d "$dest"
+            rm -f "$archive"
+          done
+
+      # SDL_GCC_ATOMICS=OFF: the SDK has no __sync_* functions, so SDL uses its PS2 spinlock.
+      - name: Build and install
+        run: |
+          for pair in packages:gcc packages-llvm:llvm; do
+            set="${pair%%:*}"
+            toolchain="${pair##*:}"
+            cmake -S . -B "build-$toolchain" -G Ninja \
+              -DCMAKE_MAKE_PROGRAM=/opt/ps2dev/tools/ninja \
+              -DCMAKE_TOOLCHAIN_FILE="/opt/ps2dev/cmake/ps2-ee-$toolchain.cmake" \
+              -DCMAKE_INSTALL_PREFIX="/opt/ps2dev/$set/world/SDL2" \
+              -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
+              -DSDL_TEST=OFF \
+              -DSDL_TESTS=OFF \
+              -DSDL_GCC_ATOMICS=OFF
+            cmake --build "build-$toolchain"
+            cmake --install "build-$toolchain"
+          done

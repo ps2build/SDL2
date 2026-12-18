@@ -1,0 +1,18 @@
+name: SDL2
+origin: port:SDL2
+tier: world
+license: Zlib
+
+# world: SDL2 with the PS2 back ends, from https://github.com/libsdl-org/SDL.
+# CMake builds it, so this file describes the CMake install output.
+#
+# include_dirs: both <SDL.h> and <SDL2/SDL.h> work.
+# libSDL2main.a is a second archive in lib. Use it as libs: [SDL2main, SDL2].
+# links: libSDL2.a calls these libraries. It does not contain them.
+artifacts:
+  - kind: library
+    target: [ee]
+    include_dirs: [include, include/SDL2]
+    headers: [gskit, dmakit, ps2_drivers, audio, pad, mtap, patches]
+    links: [ps2_drivers, audio, gskit, dmakit, pad, mtap, patches]
+    lib: lib/libSDL2.a
