@@ -32,8 +32,8 @@
 
 struct SDL_PrivateAudioData
 {
-    /* The hardware output channel. */
-    int channel;
+    /* SDL_TRUE while the world/audio stream is started. */
+    SDL_bool stream_started;
     /* The raw allocated mixing buffer. */
     Uint8 *rawbuf;
     /* Individual mixing buffers. */

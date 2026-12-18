@@ -29,7 +29,7 @@
 
 #include <kernel.h>
 #include <malloc.h>
-#include <audsrv.h>
+#include <audio.h>
 #include <ps2_audio_driver.h>
 
 /* The tag name used by PS2 audio */
@@ -37,8 +37,8 @@
 
 static int PS2AUDIO_OpenDevice(_THIS, const char *devname)
 {
-    int i, mixlen;
-    struct audsrv_fmt_t format;
+    int i, mixlen, rc;
+    audio_stream_format_t format;
 
     this->hidden = (struct SDL_PrivateAudioData *)
         SDL_malloc(sizeof(*this->hidden));
@@ -69,17 +69,22 @@ static int PS2AUDIO_OpenDevice(_THIS, const char *devname)
 
     SDL_CalculateAudioSpec(&this->spec);
 
-    format.bits = this->spec.format == AUDIO_S8 ? 8 : 16;
-    format.freq = this->spec.freq;
-    format.channels = this->spec.channels;
+    format.sample_rate_hz = this->spec.freq;
+    format.bits_per_sample = this->spec.format == AUDIO_S8 ? 8 : 16;
+    format.channel_count = this->spec.channels;
 
-    this->hidden->channel = audsrv_set_format(&format);
-    audsrv_set_volume(MAX_VOLUME);
+    rc = audio_stream_start(&format);
+    if (rc < 0) {
+        return SDL_SetError("Couldn't start audio stream: %s", audio_get_error_message(rc));
+    }
+    this->hidden->stream_started = SDL_TRUE;
+    audio_stream_set_volume(100);
 
-    if (this->hidden->channel < 0) {
-        free(this->hidden->rawbuf);
-        this->hidden->rawbuf = NULL;
-        return SDL_SetError("Couldn't reserve hardware channel");
+    /* The stream is empty now, so the free space is its capacity.
+       WaitDevice must be able to wait for one full buffer. */
+    rc = audio_stream_get_free_bytes();
+    if (rc < (int)this->spec.size) {
+        return SDL_SetError("Audio stream holds %d bytes, a buffer needs %d", rc, (int)this->spec.size);
     }
 
     /* Update the fragment size as size in bytes. */
@@ -106,7 +111,7 @@ static int PS2AUDIO_OpenDevice(_THIS, const char *devname)
 static void PS2AUDIO_PlayDevice(_THIS)
 {
     uint8_t *mixbuf = this->hidden->mixbufs[this->hidden->next_buffer];
-    audsrv_play_audio((char *)mixbuf, this->spec.size);
+    audio_stream_queue_pcm(mixbuf, this->spec.size);
 
     this->hidden->next_buffer = (this->hidden->next_buffer + 1) % NUM_BUFFERS;
 }
@@ -114,7 +119,7 @@ static void PS2AUDIO_PlayDevice(_THIS)
 /* This function waits until it is possible to write a full sound buffer */
 static void PS2AUDIO_WaitDevice(_THIS)
 {
-    audsrv_wait_audio(this->spec.size);
+    audio_stream_wait_until_writable(this->spec.size, -1);
 }
 
 static Uint8 *PS2AUDIO_GetDeviceBuf(_THIS)
@@ -124,9 +129,9 @@ static Uint8 *PS2AUDIO_GetDeviceBuf(_THIS)
 
 static void PS2AUDIO_CloseDevice(_THIS)
 {
-    if (this->hidden->channel >= 0) {
-        audsrv_stop_audio();
-        this->hidden->channel = -1;
+    if (this->hidden->stream_started) {
+        audio_stream_end();
+        this->hidden->stream_started = SDL_FALSE;
     }
 
     if (this->hidden->rawbuf) {
